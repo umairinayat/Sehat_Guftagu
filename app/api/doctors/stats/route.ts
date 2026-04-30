@@ -45,9 +45,14 @@ export async function GET() {
       },
     });
     console.log('   📋 DEBUG - All reports in DB:', allReportsDebug.length);
-    allReportsDebug.forEach((r, i) => {
+    allReportsDebug.forEach(
+      (
+        r: { id: string; reviewStatus: string; createdAt: Date },
+        i: number
+      ) => {
       console.log(`      ${i + 1}. ID: ${r.id.slice(0, 8)}..., reviewStatus: "${r.reviewStatus}", created: ${r.createdAt}`);
-    });
+      }
+    );
 
     // Fetch all reports - pending ones for all doctors, and reviewed ones by this doctor
     const [pendingReports, inReviewReports, reviewedReports] =
