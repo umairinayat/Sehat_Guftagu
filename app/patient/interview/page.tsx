@@ -102,6 +102,7 @@ function InterviewPageContent() {
   // Voice mode states
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isListening, setIsListening] = useState(false);
+  const [voiceError, setVoiceError] = useState('');
   const [currentAudio, setCurrentAudio] = useState<HTMLAudioElement | null>(
     null
   );
@@ -141,6 +142,7 @@ function InterviewPageContent() {
 
   // Speech recognition ref
   const recognitionRef = useRef<any>(null);
+  const transcriptRef = useRef('');
   // TTS request in flight ref to prevent duplicates
   const ttsInFlightRef = useRef<boolean>(false);
 
@@ -215,14 +217,6 @@ function InterviewPageContent() {
       };
       setMessages([welcomeMessage]);
 
-      // Auto-speak welcome in voice mode
-      if (mode === 'voice') {
-        setTimeout(
-          () => speakText(welcomeMessage.urdu || welcomeMessage.content),
-          500
-        );
-      }
-
       setLoading(false);
     };
     initializeSession();
@@ -267,17 +261,15 @@ function InterviewPageContent() {
         const audioBlob = await response.blob();
         const audioUrl = URL.createObjectURL(audioBlob);
         const audio = new Audio(audioUrl);
+        const clearAudioState = () => {
+          URL.revokeObjectURL(audioUrl);
+          setIsSpeaking(false);
+          setCurrentAudio(null);
+          ttsInFlightRef.current = false;
+        };
         setCurrentAudio(audio);
-        audio.onended = () => {
-          setIsSpeaking(false);
-          setCurrentAudio(null);
-          ttsInFlightRef.current = false;
-        };
-        audio.onerror = () => {
-          setIsSpeaking(false);
-          setCurrentAudio(null);
-          ttsInFlightRef.current = false;
-        };
+        audio.onended = clearAudioState;
+        audio.onerror = clearAudioState;
         await audio.play();
       } else {
         setIsSpeaking(false);
@@ -301,8 +293,48 @@ function InterviewPageContent() {
   };
 
   // Speech recognition
-  const startListening = () => {
+  const getSpeechErrorMessage = (error: string) => {
+    switch (error) {
+      case 'not-allowed':
+      case 'service-not-allowed':
+        return 'Microphone permission is blocked. Allow microphone access for localhost in your browser settings.';
+      case 'audio-capture':
+        return 'No microphone was found. Connect or select a microphone, then try again.';
+      case 'no-speech':
+        return 'I did not hear anything. Tap the mic and speak clearly.';
+      case 'network':
+        return 'Speech recognition could not reach the browser service. Check your internet connection.';
+      default:
+        return 'Microphone could not start. Check browser microphone permissions and try again.';
+    }
+  };
+
+  const ensureMicrophoneAvailable = async () => {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error('Microphone access is not supported in this browser.');
+    }
+
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    stream.getTracks().forEach(track => track.stop());
+  };
+
+  const startListening = async () => {
+    setVoiceError('');
+    stopSpeaking();
+
     if ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window) {
+      try {
+        await ensureMicrophoneAvailable();
+      } catch (error) {
+        console.error('Microphone permission/device error:', error);
+        setVoiceError(
+          error instanceof Error
+            ? error.message
+            : 'Microphone permission failed. Check browser settings.'
+        );
+        return;
+      }
+
       const SpeechRecognition =
         (window as any).SpeechRecognition ||
         (window as any).webkitSpeechRecognition;
@@ -310,32 +342,43 @@ function InterviewPageContent() {
       recognition.continuous = false;
       recognition.interimResults = true;
       recognition.lang = 'ur-PK';
+      transcriptRef.current = '';
 
       recognition.onresult = (event: any) => {
         const transcript = Array.from(event.results)
           .map((result: any) => result[0].transcript)
           .join('');
+        transcriptRef.current = transcript;
         setInputValue(transcript);
       };
 
       recognition.onerror = (event: any) => {
         console.error('Speech recognition error:', event.error);
+        setVoiceError(getSpeechErrorMessage(event.error));
         setIsListening(false);
       };
 
       recognition.onend = () => {
         setIsListening(false);
         // Auto-send if we have input
-        if (inputValue.trim()) {
-          handleSendMessage();
+        const transcript = transcriptRef.current.trim();
+        if (transcript) {
+          handleSendMessage(transcript);
         }
       };
 
       recognitionRef.current = recognition;
-      recognition.start();
-      setIsListening(true);
+      try {
+        recognition.start();
+        setIsListening(true);
+      } catch (error) {
+        console.error('Speech recognition start failed:', error);
+        setVoiceError('Microphone could not start. Please try again.');
+      }
     } else {
-      alert('Speech recognition is not supported in your browser.');
+      setVoiceError(
+        'Speech recognition is not supported in this browser. Use Chrome or Edge for voice mode.'
+      );
     }
   };
 
@@ -347,19 +390,20 @@ function InterviewPageContent() {
   };
 
   // Main send message handler
-  const handleSendMessage = async () => {
-    if (!inputValue.trim() || !user || isLoading) return;
+  const handleSendMessage = async (messageOverride?: string) => {
+    const messageToSend = (messageOverride ?? inputValue).trim();
+    if (!messageToSend || !user || isLoading) return;
 
     const userMessage: Message = {
       id: Date.now().toString(),
       role: 'user',
-      content: inputValue,
+      content: messageToSend,
       timestamp: new Date(),
     };
 
     setMessages(prev => [...prev, userMessage]);
-    const messageToSend = inputValue;
     setInputValue('');
+    transcriptRef.current = '';
     setIsLoading(true);
     setThinkingStartTime(Date.now());
 
@@ -733,6 +777,12 @@ function InterviewPageContent() {
               disabled={isLoading || isSpeaking}
             />
 
+            {voiceError && (
+              <div className="mt-4 max-w-md rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-center text-sm text-red-700">
+                {voiceError}
+              </div>
+            )}
+
             {/* Transcription display */}
             {inputValue && (
               <motion.div
@@ -751,7 +801,7 @@ function InterviewPageContent() {
                       Clear
                     </button>
                     <button
-                      onClick={handleSendMessage}
+                      onClick={() => handleSendMessage()}
                       className="px-4 py-2 text-sm font-medium text-white bg-primary rounded-lg hover:bg-primary/90 transition-colors flex items-center gap-1"
                     >
                       <Send className="w-4 h-4" />
@@ -1133,7 +1183,7 @@ function InterviewPageContent() {
                 className="w-full px-4 py-3 pr-12 bg-[#1e3557] border border-[#1e3557] rounded-xl text-white placeholder-white/60 focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary disabled:opacity-50"
               />
               <button
-                onClick={handleSendMessage}
+                onClick={() => handleSendMessage()}
                 disabled={!inputValue.trim() || isLoading}
                 className="absolute right-2 top-1/2 -translate-y-1/2 p-2.5 bg-primary text-white rounded-lg disabled:opacity-50 disabled:cursor-not-allowed hover:bg-primary/90 transition-colors"
               >

@@ -33,6 +33,7 @@ export const MedicalHistoryOnboarding: React.FC<
   const [isProcessing, setIsProcessing] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [voiceEnabled, setVoiceEnabled] = useState(true);
+  const [voiceError, setVoiceError] = useState('');
   const [transcript, setTranscript] = useState<
     Array<{ role: string; content: string; timestamp: string }>
   >([]);
@@ -100,7 +101,11 @@ export const MedicalHistoryOnboarding: React.FC<
 
         if (audioRef.current) {
           audioRef.current.src = audioUrl;
-          audioRef.current.play();
+          audioRef.current.onerror = () => {
+            URL.revokeObjectURL(audioUrl);
+            setIsSpeaking(false);
+          };
+          await audioRef.current.play();
         }
       } catch (error) {
         console.warn('Speech error, using browser fallback:', error);
@@ -142,7 +147,9 @@ export const MedicalHistoryOnboarding: React.FC<
       });
 
       if (!response.ok) {
-        throw new Error('Transcription failed');
+        throw new Error(
+          'Could not transcribe your voice. Check the Groq API key or try text input.'
+        );
       }
 
       const result = await response.json();
@@ -161,6 +168,11 @@ export const MedicalHistoryOnboarding: React.FC<
       }
     } catch (error) {
       console.error('Transcription error:', error);
+      setVoiceError(
+        error instanceof Error
+          ? error.message
+          : 'Could not transcribe your voice. Please try again.'
+      );
     } finally {
       setIsTranscribing(false);
     }
@@ -221,10 +233,18 @@ export const MedicalHistoryOnboarding: React.FC<
   // Start voice recording
   const startRecording = async () => {
     try {
+      setVoiceError('');
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error('Microphone access is not supported in this browser.');
+      }
+
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mediaRecorder = new MediaRecorder(stream, {
-        mimeType: 'audio/webm',
-      });
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm')
+        ? 'audio/webm'
+        : '';
+      const mediaRecorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
       mediaRecorderRef.current = mediaRecorder;
       audioChunksRef.current = [];
 
@@ -236,7 +256,7 @@ export const MedicalHistoryOnboarding: React.FC<
 
       mediaRecorder.onstop = async () => {
         const audioBlob = new Blob(audioChunksRef.current, {
-          type: 'audio/webm',
+          type: mimeType || 'audio/webm',
         });
         stream.getTracks().forEach(track => track.stop());
         await transcribeAudio(audioBlob);
@@ -246,6 +266,12 @@ export const MedicalHistoryOnboarding: React.FC<
       setIsListening(true);
     } catch (error) {
       console.error('Error starting recording:', error);
+      const message =
+        error instanceof Error
+          ? error.message
+          : 'Microphone could not start. Check browser permissions.';
+      setVoiceError(message);
+      setIsListening(false);
     }
   };
 
@@ -500,6 +526,12 @@ export const MedicalHistoryOnboarding: React.FC<
           {!isListening && !isSpeaking && !isTranscribing && (
             <p className="text-white/50 text-sm mt-4">
               {language === 'urdu' ? 'بولنے کے لیے ٹیپ کریں' : 'Tap to speak'}
+            </p>
+          )}
+
+          {voiceError && (
+            <p className="mt-4 max-w-md rounded-xl border border-red-300/40 bg-red-500/15 px-4 py-3 text-center text-sm text-red-100">
+              {voiceError}
             </p>
           )}
 
